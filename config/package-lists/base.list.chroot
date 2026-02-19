@@ -1,0 +1,33 @@
+systemd-sysv
+casper
+linux-firmware
+initramfs-tools
+zstd
+coreutils
+ca-certificates
+locales
+console-setup
+keyboard-configuration
+iproute2
+network-manager
+wpasupplicant            # WPA/WPA2/WPA3 authentication (explicit dep)
+network-manager-gnome    # nm-applet: WiFi/network GUI in system tray
+# LXQt desktop environment
+lxqt
+lxqt-menu-data
+sddm
+qterminal
+pcmanfm-qt
+lxqt-config
+lxqt-policykit
+lxqt-archiver
+# LXQt theming
+papirus-icon-theme
+lxqt-themes
+iputils-ping
+extrepo
+curl
+less
+vim-tiny
+pciutils
+usbutils

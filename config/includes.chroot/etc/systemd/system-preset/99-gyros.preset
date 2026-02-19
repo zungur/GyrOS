@@ -1,0 +1,12 @@
+# GyrOS systemd preset
+# Enable GyrOS-specific services
+# Note: Unnecessary services are masked in build.sh (stricter than disable)
+
+# User setup for power management
+enable gyros-user-setup.service
+
+# Network setup
+enable gyros-network-setup.service
+
+# SDDM autologin for live session
+enable sddm-autologin-setup.service

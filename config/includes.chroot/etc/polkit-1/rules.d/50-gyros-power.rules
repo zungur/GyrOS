@@ -1,0 +1,38 @@
+// GyrOS: Power management policy
+// Disable suspend/hibernate (security risk for RAM-only OS)
+// Allow shutdown and reboot unconditionally (live system - no session checks needed)
+
+polkit.addRule(function(action, subject) {
+    // Allow shutdown and reboot unconditionally for all users
+    // No session checks - live system always allows power operations
+    if (action.id == "org.freedesktop.login1.power-off" ||
+        action.id == "org.freedesktop.login1.power-off-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.power-off-ignore-inhibit" ||
+        action.id == "org.freedesktop.login1.reboot" ||
+        action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.reboot-ignore-inhibit" ||
+        action.id == "org.freedesktop.login1.halt" ||
+        action.id == "org.freedesktop.login1.halt-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.halt-ignore-inhibit") {
+        return polkit.Result.YES;
+    }
+
+    // Disable suspend (security risk - could leak memory state)
+    if (action.id.indexOf("org.freedesktop.login1.suspend") == 0 ||
+        action.id.indexOf("org.freedesktop.upower.suspend") == 0) {
+        return polkit.Result.NO;
+    }
+
+    // Disable hibernate (security risk - writes memory to disk)
+    if (action.id.indexOf("org.freedesktop.login1.hibernate") == 0 ||
+        action.id.indexOf("org.freedesktop.upower.hibernate") == 0 ||
+        action.id.indexOf("org.freedesktop.login1.hybrid-sleep") == 0) {
+        return polkit.Result.NO;
+    }
+
+    // Disable lock screen (not useful for secure RAM-only live system)
+    if (action.id == "org.freedesktop.login1.lock-sessions" ||
+        action.id == "org.freedesktop.login1.lock-session") {
+        return polkit.Result.NO;
+    }
+});
