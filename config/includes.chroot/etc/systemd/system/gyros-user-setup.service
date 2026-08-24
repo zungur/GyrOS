@@ -1,6 +1,6 @@
 [Unit]
 Description=GyrOS user configuration for power management
-Before=sddm.service display-manager.service
+Before=lightdm.service display-manager.service
 After=systemd-user-sessions.service
 
 [Service]

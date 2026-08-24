@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Thunar
+Comment=File Manager
+Exec=thunar
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;

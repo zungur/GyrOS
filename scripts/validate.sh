@@ -48,6 +48,9 @@ if [[ -f /etc/os-release ]]; then
   DETECTED_RELEASE="${VERSION_CODENAME:-}"
   if [[ -n "${DETECTED_RELEASE}" ]]; then
     ok "Detected Ubuntu release: ${DETECTED_RELEASE}"
+    if [[ "${DETECTED_RELEASE}" != "resolute" ]]; then
+      warn "Host VERSION_CODENAME is ${DETECTED_RELEASE}, expected resolute (Ubuntu 26.04)"
+    fi
   else
     warn "Could not detect Ubuntu release codename from /etc/os-release"
   fi
@@ -115,26 +118,53 @@ else
     "etc/polkit-1/rules.d/50-gyros-power.rules"
     "etc/systemd/system/gyros-network-setup.service"
     "etc/systemd/system/gyros-user-setup.service"
-    "etc/systemd/system/sddm-autologin-setup.service"
+    "etc/systemd/system/lightdm-autologin-setup.service"
+    "etc/lightdm/lightdm.conf.d/50-gyros.conf"
+    "etc/xdg/xfce4/panel/default.xml"
+    "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+    "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml"
+    "etc/xdg/autostart/gyros-xfce-backdrop.desktop"
     "usr/local/bin/gyros-network-setup.sh"
     "usr/local/bin/gyros-user-setup.sh"
-    "usr/local/bin/setup-sddm-autologin.sh"
+    "usr/local/bin/gyros-xfce-backdrop.sh"
+    "usr/local/bin/setup-lightdm-autologin.sh"
+    "usr/share/backgrounds/gyros-wallpaper.png"
+    "usr/share/icons/default/index.theme"
+    "etc/systemd/system-preset/99-gyros.preset"
   )
   
   for file in "${REQUIRED_FILES[@]}"; do
     if [[ -f "${INCLUDES_DIR}/${file}" ]]; then
       ok "Found: ${file}"
     else
-      warn "Missing overlay file: ${file}"
+      error "Missing overlay file: ${file}"
     fi
   done
+
+  PRESET_FILE="${INCLUDES_DIR}/etc/systemd/system-preset/99-gyros.preset"
+  if [[ -f "${PRESET_FILE}" ]]; then
+    for unit in gyros-user-setup.service gyros-network-setup.service lightdm-autologin-setup.service; do
+      if grep -qE "^enable[[:space:]]+${unit}([[:space:]]|#|$)" "${PRESET_FILE}"; then
+        ok "Preset enables ${unit}"
+      else
+        error "99-gyros.preset must contain: enable ${unit}"
+      fi
+    done
+  fi
+
+  if [[ -e "${INCLUDES_DIR}/etc/systemd/system/graphical.target.wants" ]]; then
+    error "graphical.target.wants is present; enable GyrOS units via 99-gyros.preset only"
+  else
+    ok "No graphical.target.wants overlay (preset-only enablement)"
+  fi
   
   # Check for executable scripts
   EXEC_SCRIPTS=(
     "usr/lib/systemd/system-shutdown/noprompt-poweroff.sh"
     "usr/local/bin/gyros-network-setup.sh"
     "usr/local/bin/gyros-user-setup.sh"
-    "usr/local/bin/setup-sddm-autologin.sh"
+    "usr/local/bin/gyros-xfce-backdrop.sh"
+    "usr/local/bin/setup-lightdm-autologin.sh"
     "etc/NetworkManager/dispatcher.d/99-gyros-network"
     "etc/skel/verify-gyros.sh"
   )
@@ -150,6 +180,42 @@ else
   # Count total overlay files
   overlay_count=$(find "${INCLUDES_DIR}" -type f 2>/dev/null | wc -l)
   info "Total overlay files: ${overlay_count}"
+  info "Base chroot cache hash includes package lists and config/includes.chroot/"
+
+  # Leftover SDDM/LXQt paths from the previous desktop stack
+  leftover_count=0
+  while IFS= read -r -d '' leftover; do
+    leftover_count=$((leftover_count + 1))
+    error "Leftover SDDM/LXQt overlay path: ${leftover#${INCLUDES_DIR}/}"
+  done < <(find "${INCLUDES_DIR}" \( -iname '*sddm*' -o -iname '*lxqt*' \) -print0 2>/dev/null)
+  if [[ "${leftover_count}" -eq 0 ]]; then
+    ok "No leftover SDDM/LXQt overlay paths"
+  fi
+
+  # Broken overlay symlinks (relative, or absolute paths mapped into the overlay)
+  symlink_errors=0
+  while IFS= read -r -d '' link; do
+    target=$(readlink "${link}")
+    rel="${link#${INCLUDES_DIR}/}"
+    if [[ "${target}" == "/dev/null" ]]; then
+      ok "Mask symlink: ${rel} -> /dev/null"
+      continue
+    fi
+    if [[ "${target}" == /* ]]; then
+      overlay_target="${INCLUDES_DIR}${target}"
+    else
+      overlay_target="$(dirname "${link}")/${target}"
+    fi
+    if [[ -e "${overlay_target}" || -L "${overlay_target}" ]]; then
+      ok "Overlay symlink: ${rel}"
+    else
+      error "Broken overlay symlink: ${rel} -> ${target}"
+      symlink_errors=$((symlink_errors + 1))
+    fi
+  done < <(find "${INCLUDES_DIR}" -type l -print0 2>/dev/null)
+  if [[ "${symlink_errors}" -eq 0 ]]; then
+    ok "Overlay symlinks resolve"
+  fi
 fi
 
 # =============================================================================
@@ -194,7 +260,7 @@ else
 fi
 
 # i386-pc GRUB modules (required for BIOS boot)
-if [[ "${ARCH}" == "amd64" || "${ARCH}" == "i386" ]]; then
+if [[ "${ARCH}" == "amd64" ]]; then
   if [[ -d "/usr/lib/grub/i386-pc" ]]; then
     ok "Found i386-pc GRUB modules"
   else
@@ -254,13 +320,7 @@ fi
 ARCH="${ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 ok "ARCH: ${ARCH}"
 
-# RELEASE
-RELEASE="${RELEASE:-${DETECTED_RELEASE:-}}"
-if [[ -n "${RELEASE}" ]]; then
-  ok "RELEASE: ${RELEASE}"
-else
-  warn "RELEASE not set and could not be detected"
-fi
+ok "RELEASE: resolute"
 
 # =============================================================================
 # Summary

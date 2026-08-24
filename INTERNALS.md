@@ -21,9 +21,9 @@ Technical reference for GyrOS. Covers the build pipeline, boot process, security
 │  GRUB → kernel+initrd → casper → toram → squashfs in RAM   │
 │                                                              │
 │  ┌──────────────┐  ┌────────────────────┐                   │
-│  │ Hardened     │  │ LXQt Desktop       │                   │
-│  │ Kernel/Net   │  │ SDDM → Openbox     │                   │
-│  │ (sysctl/boot)│  │ LibreWolf, QTerm    │                   │
+│  │ Hardened     │  │ XFCE Desktop       │                   │
+│  │ Kernel/Net   │  │ LightDM → xfwm4    │                   │
+│  │ (sysctl/boot)│  │ LibreWolf, Terminal │                   │
 │  └──────────────┘  └────────────────────┘                   │
 │                                                              │
 │  Shutdown → init_on_free=1 wipes RAM                        │
@@ -68,8 +68,8 @@ Phase 1: Bootstrap          Phase 2: Configure           Phase 3: ISO Structure
 ### Cache Strategy
 
 ```
-Package lists changed? ──(hash compare)──▶ Rebuild chroot from scratch
-                                           Save new base-chroot.tar + hash
+Package lists or overlay changed? ──(hash)──▶ Rebuild chroot from scratch
+                                              Save new base-chroot.tar + hash
 
 GRUB packages changed? ──(version hash)──▶ Rebuild GRUB boot images
                                            Save to .cache/grub/
@@ -118,7 +118,6 @@ Unmount order is reverse of mount order. The cleanup trap uses `umount -lf` for 
 | `IMAGE_NAME` | gyros | ISO name prefix, hostname, casper username |
 | `MIRROR` | archive.ubuntu.com | Ubuntu mirror URL |
 | `ARCH` | host arch | Target architecture |
-| `RELEASE` | host release | Target Ubuntu codename |
 | `GRUB_PASSWORD` | (empty) | GRUB PBKDF2 password hash |
 | `GRUB_PASSWORD_FILE` | (empty) | File containing GRUB password hash |
 
@@ -165,9 +164,9 @@ systemd init
   ├── NetworkManager.service → network connectivity
   ├── gyros-network-setup.service → ensure ethernet connected
   ├── gyros-user-setup.service → configure live user groups
-  ├── sddm-autologin-setup.service → write SDDM autologin config
-  ├── sddm.service → display manager
-  └── LXQt session (openbox WM)
+  ├── lightdm-autologin-setup.service → write LightDM autologin config
+  ├── lightdm.service → display manager
+  └── XFCE session (xfwm4 WM)
 ```
 
 ### Boot Parameters
@@ -247,7 +246,7 @@ Layer 5: Service Hardening
   └── Minimal package set (--no-install-recommends)
 
 Layer 6: Power Management Lockdown
-  ├── Suspend/hibernate blocked at 3 levels (logind, polkit, LXQt)
+  ├── Suspend/hibernate blocked at 3 levels (logind, polkit, XFCE)
   └── Screen lock disabled (not useful for RAM-only live system)
 ```
 
@@ -291,7 +290,7 @@ logrotate.timer                         # No log rotation (RAM-only)
 systemd-update-done.service             # No update tracking
 packagekit.service                      # No package management GUI
 packagekit-offline-update.service       # No offline updates
-udisks2.service                         # No disk management (security)
+udisks2.service                         # Host disks stay unmounted (no Thunar volume manager)
 timesyncd.service                       # No time sync
 ModemManager.service                    # No modem support
 bluetooth.service                       # No bluetooth (attack surface)
@@ -316,8 +315,8 @@ Suspend and hibernate are blocked at three independent layers. If any single lay
 ```
 User attempts suspend/hibernate:
 
-LXQt power menu ──▶ power.conf: only exposes shutdown/reboot/logout
-                     (no suspend/hibernate commands defined)
+XFCE power menu ──▶ xfce4-power-manager: lid/DPMS/lock disabled
+                     (suspend/hibernate denied by polkit + logind)
 
 D-Bus request ──▶ polkit 50-gyros-power.rules: return polkit.Result.NO
                    for any suspend/hibernate action
@@ -330,13 +329,14 @@ logind ──▶ logind.conf: HandleSuspendKey=ignore
 ### Shutdown Flow
 
 ```
-User clicks "Shutdown" in LXQt
+User clicks "Shutdown" in XFCE
   │
   ▼
-power.conf: shutdownCommand=sudo /usr/bin/systemctl poweroff
+xfce4-session → logind poweroff (polkit allows unconditionally)
   │
   ▼
 sudoers.d/gyros-power: ALL ALL=(ALL) NOPASSWD: /usr/bin/systemctl poweroff
+  (fallback if a menu invokes systemctl directly)
   │
   ▼
 systemctl poweroff → systemd shutdown
@@ -360,42 +360,36 @@ multi-user.target
   │
   └── graphical.target
         ├── systemd-user-sessions.service
-        │     ├── gyros-user-setup.service (After=user-sessions, Before=sddm)
-        │     │     └── adds live user to sudo/power/video/audio/netdev groups
-        │     └── sddm-autologin-setup.service (After=user-sessions, Before=sddm)
-        │           └── writes SDDM autologin config for detected live user
-        └── sddm.service (After=logind)
-              └── LXQt session via autologin
+        │     ├── gyros-user-setup.service (After=user-sessions, Before=lightdm)
+        │     │     └── groups, missing-only skel seed, xdg-user-dirs-update
+        │     └── lightdm-autologin-setup.service (After=user-sessions, Before=lightdm)
+        │           └── writes autologin-user= for the casper live user
+        └── lightdm.service
+              └── XFCE session via autologin
 ```
 
 ## Desktop Environment
 
 ```
-SDDM (display manager)
-  │ autologin configured by sddm-autologin-setup.service
-  │ detects first user with UID >= 1000 && < 60000 (casper-created user)
+LightDM (display manager)
+  │ /etc/lightdm/lightdm.conf.d/50-gyros.conf
+  │   autologin-session=xfce  user-session=xfce  greeter-session=lightdm-gtk-greeter
+  │ lightdm-autologin-setup.service writes 60-gyros-autologin-user.conf
+  │   autologin-user= (UID >= 1000 && < 60000, casper-created)
   ▼
-LXQt Session
-  ├── Window Manager: Openbox
-  ├── Panel: Bottom, 32px, 24px icons
-  │   ├── Main Menu (left)
-  │   ├── Quick Launch (left): PCManFM-Qt, QTerminal, LibreWolf
-  │   ├── Taskbar (left, grouped, middle-click closes)
-  │   ├── System Tray + Status Notifier (right)
-  │   ├── Mount plugin (right)
-  │   ├── Volume Control (right, click-to-show, middle-click mutes)
-  │   ├── Clock (right, HH:mm, short date)
-  │   └── Show Desktop (right)
-  ├── Theme: Qt Fusion style, Frost LXQt theme, Papirus-Dark icons
-  ├── File Manager: PCManFM-Qt
-  │   ├── No desktop icons (pcmanfm-qt\desktop=false in session.conf)
-  │   ├── RecentFilesNumber=0 (privacy)
-  │   ├── NoUsbTrash=true
-  │   └── Wallpaper: /usr/share/backgrounds/gyros-wallpaper.png (#1a1a2e fallback)
-  └── Power: sudo /usr/bin/systemctl (not D-Bus)
-        ├── Shutdown: sudo systemctl poweroff
-        ├── Reboot: sudo systemctl reboot
-        └── Logout: lxqt-leave --logout (no sudo needed)
+XFCE Session (X11, xfwm4)
+  ├── Panel: Bottom, 32px
+  │   ├── Whisker menu (left)
+  │   ├── Launchers: Thunar, xfce4-terminal, LibreWolf
+  │   ├── Tasklist (grouped, middle-click closes)
+  │   ├── System tray (right)
+  │   ├── PulseAudio plugin (right)
+  │   └── Clock (right, HH:mm)
+  ├── Theme: Adwaita GTK, Papirus-Dark icons, default cursor
+  ├── File Manager: Thunar
+  │   └── Desktop icons: Home, Filesystem, Trash (xfdesktop)
+  ├── Wallpaper: /usr/share/backgrounds/gyros-wallpaper.png
+  └── Power: xfce4-session / logind (polkit allows poweroff/reboot)
 ```
 
 ## Network
@@ -426,7 +420,7 @@ For enhanced privacy, configure DNS over TLS on your network or use a VPN.
 ```
 ISO Root (Rock Ridge, GPT+MBR hybrid via xorriso)
 ├── .disk/
-│   └── info                          # "gyros noble - 20260205" (GRUB search target)
+│   └── info                          # "gyros resolute - YYYYMMDD" (GRUB search target)
 ├── boot/
 │   ├── catalog                       # El Torito boot catalog (auto-generated)
 │   └── grub/
@@ -468,13 +462,12 @@ GyrOS/
 │   └── clean.sh                # Clean build artifacts
 ├── config/
 │   ├── package-lists/          # Package selections (one package per line)
-│   │   ├── base.list.chroot    # Core packages (casper, kernel, LXQt desktop)
+│   │   ├── base.list.chroot    # Core packages (casper, kernel, XFCE desktop)
 │   │   └── security.list.chroot # Security tools (AppArmor, rng-tools)
 │   └── includes.chroot/        # Files overlaid into the image
 │       ├── etc/
-│       │   ├── skel/           # Files copied to user home directories
-│       │   │   ├── .config/lxqt/    # LXQt configuration
-│       │   │   └── verify-gyros.sh  # Verification script
+│       │   ├── skel/           # Missing-only home seed (verify-gyros.sh)
+│       │   ├── xdg/            # XFCE system defaults + backdrop autostart
 │       │   ├── sysctl.d/       # Kernel hardening parameters
 │       │   ├── modprobe.d/     # Module blacklist
 │       │   ├── polkit-1/       # Power management policies
@@ -531,7 +524,7 @@ sudo apt install qemu-system-x86 ovmf
 
 # Create USB disk image (one-time setup)
 qemu-img create -f raw usb-test.img 2G
-sudo dd if=build/gyros-*.iso of=usb-test.img bs=4M status=progress oflag=sync
+sudo dd if=build/gyros-*.iso of=usb-test.img bs=4M status=progress conv=fsync
 
 # BIOS boot
 qemu-system-x86_64 \
@@ -645,11 +638,11 @@ build.sh Phase 2:
 - live-build adds abstraction layers that complicate debugging
 - debootstrap + manual squashfs + xorriso is more transparent
 
-### Why LXQt instead of GNOME/KDE/XFCE?
-- Lightweight: minimal RAM usage (critical since squashfs + live overlay both live in RAM)
-- Qt-based: consistent toolkit, good look on high-DPI
-- Simple configuration via ini files in `/etc/skel/.config/` (easy to overlay)
-- `lxqt` metapackage pulls minimal dependencies
+### Why XFCE?
+- Lightweight: modest RAM usage (critical since squashfs + live overlay both live in RAM)
+- X11 session via LightDM (`xfce` xsessions desktop), no Wayland compositor
+- Configuration via xfconf XML in `/etc/xdg/xfce4/` (system XDG defaults)
+- `xfce4` metapackage plus LightDM; not `xubuntu-desktop`
 
 ### Why sudo systemctl instead of D-Bus for power commands?
 - D-Bus polkit interaction has issues with casper-created live sessions

@@ -8,5 +8,5 @@ enable gyros-user-setup.service
 # Network setup
 enable gyros-network-setup.service
 
-# SDDM autologin for live session
-enable sddm-autologin-setup.service
+# LightDM autologin for live session
+enable lightdm-autologin-setup.service

@@ -46,7 +46,7 @@ REQUIRED_PACKAGES=(
 )
 
 # grub-pc-bin only makes sense on x86
-if [[ "${ARCH}" == "amd64" || "${ARCH}" == "i386" ]]; then
+if [[ "${ARCH}" == "amd64" ]]; then
   REQUIRED_PACKAGES+=(grub-pc-bin)
 fi
 

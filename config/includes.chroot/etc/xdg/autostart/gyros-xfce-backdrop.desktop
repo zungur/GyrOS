@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GyrOS wallpaper
+Comment=Apply GyrOS wallpaper to every XFCE monitor
+Exec=/usr/local/bin/gyros-xfce-backdrop.sh
+OnlyShowIn=XFCE;
+StartupNotify=false
+Terminal=false
+NoDisplay=true

@@ -608,9 +608,9 @@ if command -v aa-status >/dev/null 2>&1; then
       
       IMPORTANT_PROFILES=(
         "NetworkManager"
-        "sddm"
-        "qterminal"
-        "pcmanfm-qt"
+        "lightdm"
+        "xfce4-terminal"
+        "thunar"
       )
       
       AA_STATUS_OUTPUT=$(aa-status 2>/dev/null || echo "")

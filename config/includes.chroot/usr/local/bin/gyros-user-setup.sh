@@ -18,6 +18,15 @@ if [ -n "$USERNAME" ]; then
     
     # Ensure user has a valid login shell
     usermod -s /bin/bash "$USERNAME" 2>/dev/null || true
+
+    # Casper does not always copy /etc/skel on 26.04; seed missing files only
+    HOME_DIR=$(getent passwd "$USERNAME" | cut -d: -f6)
+    if [ -n "$HOME_DIR" ] && [ -d /etc/skel ]; then
+        mkdir -p "$HOME_DIR"
+        rsync -a --ignore-existing /etc/skel/ "$HOME_DIR/"
+        chown -R "$USERNAME:$USERNAME" "$HOME_DIR"
+        sudo -u "$USERNAME" xdg-user-dirs-update 2>/dev/null || true
+    fi
     
     echo "GyrOS: User $USERNAME configured with sudo and power management access"
 fi

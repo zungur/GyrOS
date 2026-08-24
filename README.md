@@ -1,8 +1,8 @@
 # GyrOS
 
-**Secure, RAM-only Ubuntu live image with automatic memory erasure.**
+**Secure, RAM-only Ubuntu 26.04 LTS live image with automatic memory erasure.**
 
-Boot from USB, work entirely in RAM, and walk away knowing memory is wiped on shutdown. No persistence, no swap, no disk writes.
+Residual disk and RAM state after power-off exposes prior activity. GyrOS boots from USB, runs only in volatile memory, and erases freed pages on shutdown (`init_on_free`), with neither persistence nor swap.
 
 Download: **[Latest Release](https://github.com/zungur/GyrOS/releases/latest)**
 
@@ -19,17 +19,18 @@ Download: **[Latest Release](https://github.com/zungur/GyrOS/releases/latest)**
 - **CPU vulnerability mitigations**: Meltdown, Spectre, MDS, and L1TF mitigations enabled by default.
 - **AppArmor enforced**: mandatory access control from first boot.
 - **Suspend/hibernate blocked**: three independent layers prevent memory state from leaking to disk.
-- **28 unnecessary services masked**: minimal attack surface out of the box.
-- **LXQt desktop**: lightweight, fast, and functional. LibreWolf browser included.
+- **Unnecessary services masked**: apt timers, Bluetooth, printing, and related services cannot start.
+- **XFCE desktop**: XFCE 4.20 on X11 (xfwm4, xfdesktop, Thunar), LightDM autologin. LibreWolf included.
 
 ## Quick Start
 
 ```bash
-# Build the ISO (requires root on an Ubuntu host)
+# Build the ISO (requires root on Ubuntu 26.04)
 sudo ./build.sh
 
-# Write to USB
-sudo dd if=build/gyros-*.iso of=/dev/sdX bs=4M status=progress oflag=sync && sync
+# Write to USB (unmount first; ~1.6G takes tens of seconds)
+udisksctl unmount -b /dev/sdX1
+sudo dd if=build/gyros-resolute-amd64.iso of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 ### Build Modes
@@ -43,9 +44,8 @@ sudo ./build.sh --release # Release: full rebuild, xz max compression
 ### Customization
 
 ```bash
-RELEASE=noble sudo ./build.sh                          # Target a specific Ubuntu release
 MIRROR=http://mirror.example.com/ubuntu sudo ./build.sh # Use a different mirror
-IMAGE_NAME=myos sudo ./build.sh                        # Custom image name
+IMAGE_NAME=myos sudo ./build.sh                         # Custom image name
 ```
 
 Edit `config/package-lists/*.list.chroot` to add or remove packages.
@@ -58,13 +58,25 @@ From inside the running GyrOS:
 ~/verify-gyros.sh
 ```
 
+### Test in QEMU
+
+Extract the kernel and initrd, then boot them (GRUB can hang in QEMU):
+
+```bash
+xorriso -osirrox on -indev build/gyros-resolute-amd64.iso \
+  -extract /casper/vmlinuz /tmp/vmlinuz -extract /casper/initrd /tmp/initrd
+qemu-system-x86_64 -enable-kvm -m 4096 -cdrom build/gyros-resolute-amd64.iso \
+  -kernel /tmp/vmlinuz -initrd /tmp/initrd \
+  -append 'boot=casper username=gyros nopersistent noswap ---'
+```
+
 ## Documentation
 
-See [INTERNALS.md](INTERNALS.md) for the full technical reference: build pipeline, boot architecture, security layers, QEMU testing, file structure, and design rationale.
+See [INTERNALS.md](INTERNALS.md) for the full technical reference: build pipeline, boot architecture, security layers, file structure, and design rationale.
 
 ## Prerequisites
 
-- Ubuntu host (same version or newer than target release)
+- Ubuntu 26.04 LTS host
 - Root access (debootstrap/chroot/mount require it)
 - Healthy APT trust (`sudo apt update` should succeed)
 - Build dependencies are installed automatically

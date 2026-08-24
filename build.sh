@@ -49,17 +49,6 @@ safe_mkdir() {
   fi
 }
 
-detect_host_release() {
-  local host_release=""
-  if [[ -f /etc/os-release ]]; then
-    host_release=$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-}")
-  fi
-  if [[ -z "${host_release}" && -x /usr/bin/lsb_release ]]; then
-    host_release=$(lsb_release -cs 2>/dev/null || true)
-  fi
-  echo "${host_release}"
-}
-
 # Input validation functions
 validate_image_name() {
   local name="$1"
@@ -77,26 +66,9 @@ validate_mirror_url() {
   fi
 }
 
-validate_release() {
-  local release="$1"
-  # Common Ubuntu release codenames (non-exhaustive but covers recent releases)
-  local valid_releases=("focal" "jammy" "lunar" "mantic" "noble" "oracular" "plucky" "questing")
-  local valid=false
-  for valid_rel in "${valid_releases[@]}"; do
-    if [[ "${release}" == "${valid_rel}" ]]; then
-      valid=true
-      break
-    fi
-  done
-  if [[ "${valid}" != "true" ]]; then
-    echo "WARNING: Unknown release codename: ${release}" >&2
-    echo "Continuing anyway, but verify this is a valid Ubuntu release." >&2
-  fi
-}
-
 validate_arch() {
   local arch="$1"
-  local valid_arches=("amd64" "i386" "arm64" "armhf" "ppc64el" "riscv64" "s390x")
+  local valid_arches=("amd64" "arm64" "armhf" "ppc64el" "riscv64" "s390x")
   local valid=false
   for valid_arch in "${valid_arches[@]}"; do
     if [[ "${arch}" == "${valid_arch}" ]]; then
@@ -116,6 +88,8 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 # Build mode flags
+# RELEASE=1 (or --release) is the release-build flag. The Ubuntu series is hardcoded
+# to resolute below — do not use RELEASE=noble/resolute to select a suite (legacy clash).
 FAST_MODE="${FAST:-0}"
 RELEASE_MODE="${RELEASE:-0}"
 SKIP_DEPS="${SKIP_DEPS:-0}"
@@ -146,6 +120,17 @@ for arg in "$@"; do
   esac
 done
 
+# Normalize after flags so --release wins, and leftover suite names (RELEASE=noble)
+# cannot be treated as a truthy release-build mode.
+case "${RELEASE_MODE}" in
+  1|true|yes) RELEASE_MODE=1 ;;
+  0|false|no|"") RELEASE_MODE=0 ;;
+  *)
+    echo "[!] Ignoring RELEASE=${RELEASE_MODE} (not a build-mode flag). Ubuntu series is resolute. Use --release or RELEASE=1." >&2
+    RELEASE_MODE=0
+    ;;
+esac
+
 if [[ "${SKIP_DEPS}" != "1" ]]; then
   echo "[+] Ensuring build dependencies are installed"
   "${SCRIPT_DIR}/scripts/ensure-deps.sh"
@@ -153,16 +138,8 @@ else
   echo "[+] Skipping dependency check (SKIP_DEPS=1)"
 fi
 
-# Detect host release
-HOST_RELEASE=$(detect_host_release)
-if [[ -z "${HOST_RELEASE}" ]]; then
-  echo "ERROR: Unable to determine host Ubuntu release." >&2
-  echo "Please set RELEASE environment variable or ensure /etc/os-release exists." >&2
-  exit 1
-fi
-
 # Configuration
-RELEASE="${RELEASE:-${HOST_RELEASE}}"
+RELEASE="resolute"
 ARCH="${ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 IMAGE_NAME="${IMAGE_NAME:-gyros}"
 WORKDIR="${WORKDIR:-build}"
@@ -171,7 +148,6 @@ MIRROR="${MIRROR:-http://archive.ubuntu.com/ubuntu}"
 # Validate configuration inputs
 validate_image_name "${IMAGE_NAME}"
 validate_mirror_url "${MIRROR}"
-validate_release "${RELEASE}"
 validate_arch "${ARCH}"
 
 # Convert WORKDIR to absolute path and validate
@@ -235,16 +211,26 @@ log() {
   echo "$msg" | tee -a "${BUILD_LOG}"
 }
 
-# Calculate checksum of files that affect the base chroot
+# Checksum of inputs that affect the base chroot. Overlay edits invalidate the cache.
 calc_base_chroot_hash() {
-  local hash_input=""
-  # Include package lists
-  for list in "${CONFIG_DIR}"/package-lists/*.list.chroot; do
-    [[ -f "${list}" ]] && hash_input+=$(cat "${list}")
-  done
-  # Include release and arch
-  hash_input+="${RELEASE}${ARCH}"
-  echo "${hash_input}" | sha256sum | cut -d' ' -f1
+  local overlay="${CONFIG_DIR}/includes.chroot"
+  (
+    export LC_ALL=C
+    local list
+    for list in "${CONFIG_DIR}"/package-lists/*.list.chroot; do
+      [[ -f "${list}" ]] && cat "${list}"
+    done
+    printf '%s%s\n' "${RELEASE}" "${ARCH}"
+    if [[ -d "${overlay}" ]]; then
+      (
+        cd "${overlay}"
+        find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+        find . -type l -print0 | sort -z | while IFS= read -r -d '' link; do
+          printf '%s -> %s\n' "${link}" "$(readlink "${link}")"
+        done
+      )
+    fi
+  ) | sha256sum | cut -d' ' -f1
 }
 
 # Phase timing helper
@@ -383,10 +369,14 @@ cat > "${CHROOT_DIR}/etc/hosts" << EOF
 EOF
 
 # Configure apt sources
-cat > "${CHROOT_DIR}/etc/apt/sources.list" << EOF
-deb ${MIRROR} ${RELEASE} main restricted universe multiverse
-deb ${MIRROR} ${RELEASE}-updates main restricted universe multiverse
-deb ${MIRROR} ${RELEASE}-security main restricted universe multiverse
+rm -f "${CHROOT_DIR}/etc/apt/sources.list"
+mkdir -p "${CHROOT_DIR}/etc/apt/sources.list.d"
+cat > "${CHROOT_DIR}/etc/apt/sources.list.d/ubuntu.sources" << EOF
+Types: deb
+URIs: ${MIRROR}
+Suites: ${RELEASE} ${RELEASE}-updates ${RELEASE}-security
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
 
 # Prevent services from starting during package installation
@@ -395,12 +385,6 @@ cat > "${CHROOT_DIR}/usr/sbin/policy-rc.d" << 'EOF'
 exit 101
 EOF
 chmod +x "${CHROOT_DIR}/usr/sbin/policy-rc.d"
-
-# Divert initctl to prevent upstart issues
-if [[ ! -L "${CHROOT_DIR}/sbin/initctl" ]]; then
-  chroot "${CHROOT_DIR}" dpkg-divert --local --rename --add /sbin/initctl 2>/dev/null || true
-  ln -sf /bin/true "${CHROOT_DIR}/sbin/initctl"
-fi
 
 # Configure locale and keyboard to avoid interactive prompts
 log "[+] Configuring locale and keyboard preseeding..."
@@ -438,6 +422,8 @@ locales locales/default_environment_locale select en_US.UTF-8
 # Timezone (UTC for portable live system)
 tzdata tzdata/Areas select Etc
 tzdata tzdata/Zones/Etc select UTC
+# Display manager
+lightdm shared/default-x-display-manager select lightdm
 EOF
 
 # Update and install packages
@@ -499,15 +485,20 @@ else
     fi
   fi
 
-  # Save base chroot cache for future builds
-  log "[+] Saving base chroot cache..."
-  safe_mkdir "${CACHE_DIR}"
-  # Unmount all filesystems before tarring (proc/sys/dev cause permission errors)
-  unmount_chroot
-  tar -cf "${BASE_CHROOT_CACHE}" -C "${CHROOT_DIR}" .
-  echo "${CURRENT_BASE_HASH}" > "${BASE_CHROOT_HASH_FILE}"
-  # Remount all filesystems
-  mount_chroot
+  # Save base chroot cache for future incremental builds. Skip in release mode
+  # so CI tag builds do not write a multi-GB tarball beside the live chroot.
+  if [[ "${RELEASE_MODE}" == "1" ]]; then
+    log "[+] Skipping base chroot cache save (release mode)"
+  else
+    log "[+] Saving base chroot cache..."
+    safe_mkdir "${CACHE_DIR}"
+    # Unmount all filesystems before tarring (proc/sys/dev cause permission errors)
+    unmount_chroot
+    tar -cf "${BASE_CHROOT_CACHE}" -C "${CHROOT_DIR}" .
+    echo "${CURRENT_BASE_HASH}" > "${BASE_CHROOT_HASH_FILE}"
+    # Remount all filesystems
+    mount_chroot
+  fi
 fi
 
 # Copy overlay files
@@ -520,10 +511,18 @@ fi
 log "[+] Setting execute permissions on overlay scripts..."
 chmod +x "${CHROOT_DIR}/usr/local/bin/gyros-user-setup.sh" 2>/dev/null || true
 chmod +x "${CHROOT_DIR}/usr/local/bin/gyros-network-setup.sh" 2>/dev/null || true
-chmod +x "${CHROOT_DIR}/usr/local/bin/setup-sddm-autologin.sh" 2>/dev/null || true
+chmod +x "${CHROOT_DIR}/usr/local/bin/setup-lightdm-autologin.sh" 2>/dev/null || true
+chmod +x "${CHROOT_DIR}/usr/local/bin/gyros-xfce-backdrop.sh" 2>/dev/null || true
 chmod +x "${CHROOT_DIR}/usr/lib/systemd/system-shutdown/noprompt-poweroff.sh" 2>/dev/null || true
 chmod +x "${CHROOT_DIR}/etc/NetworkManager/dispatcher.d/99-gyros-network" 2>/dev/null || true
 chmod +x "${CHROOT_DIR}/etc/skel/verify-gyros.sh" 2>/dev/null || true
+
+log "[+] Updating icon caches..."
+for theme in Papirus-Dark Papirus Adwaita hicolor; do
+  if [[ -d "${CHROOT_DIR}/usr/share/icons/${theme}" ]]; then
+    chroot "${CHROOT_DIR}" gtk-update-icon-cache -f "/usr/share/icons/${theme}" 2>/dev/null || true
+  fi
+done
 
 # Non-prompt shutdown configuration provided by overlay files:
 # - config/includes.chroot/etc/systemd/logind.conf
@@ -533,8 +532,12 @@ chmod +x "${CHROOT_DIR}/etc/skel/verify-gyros.sh" 2>/dev/null || true
 
 # Enable core services
 log "[+] Configuring services..."
-chroot "${CHROOT_DIR}" systemctl enable NetworkManager 2>/dev/null || true
-chroot "${CHROOT_DIR}" systemctl enable sddm 2>/dev/null || true
+for svc in NetworkManager.service lightdm.service; do
+  chroot "${CHROOT_DIR}" systemctl enable "${svc}" || {
+    log "[!] ERROR: Failed to enable ${svc}"
+    exit 1
+  }
+done
 chroot "${CHROOT_DIR}" systemctl enable apparmor 2>/dev/null || true
 chroot "${CHROOT_DIR}" systemctl enable ufw 2>/dev/null || true
 
@@ -547,10 +550,33 @@ if [[ -f "${CHROOT_DIR}/etc/ufw/ufw.conf" ]]; then
   log "[+] Firewall (ufw) enabled with default-deny inbound"
 fi
 
-# Apply systemd presets (enables GyrOS services, disables unnecessary ones)
+# Apply systemd presets (enables GyrOS services; overlay has no graphical.target.wants)
 # Preset file: config/includes.chroot/etc/systemd/system-preset/99-gyros.preset
 log "[+] Applying systemd presets..."
-chroot "${CHROOT_DIR}" systemctl preset-all 2>/dev/null || true
+chroot "${CHROOT_DIR}" systemctl daemon-reload 2>/dev/null || true
+if ! chroot "${CHROOT_DIR}" systemctl preset-all; then
+  log "[!] WARNING: systemctl preset-all failed; will enable GyrOS units explicitly"
+fi
+
+GYROS_PRESET_UNITS=(
+  gyros-user-setup.service
+  gyros-network-setup.service
+  lightdm-autologin-setup.service
+)
+for svc in "${GYROS_PRESET_UNITS[@]}"; do
+  if ! chroot "${CHROOT_DIR}" systemctl is-enabled "${svc}" >/dev/null 2>&1; then
+    log "[!] ${svc} not enabled by preset-all, enabling explicitly"
+    chroot "${CHROOT_DIR}" systemctl enable "${svc}" || {
+      log "[!] ERROR: Failed to enable ${svc}"
+      exit 1
+    }
+  fi
+  if ! chroot "${CHROOT_DIR}" systemctl is-enabled "${svc}" >/dev/null 2>&1; then
+    log "[!] ERROR: ${svc} is not enabled (preset-all/enable failed in chroot)"
+    exit 1
+  fi
+  log "[+] Enabled ${svc}"
+done
 
 # Mask services to completely prevent them from starting (more strict than disable)
 # These services are security/attack surface concerns for a RAM-only live system
@@ -578,7 +604,6 @@ done
 
 # Systemd service hardening provided by overlay files:
 # - config/includes.chroot/etc/systemd/system/NetworkManager.service.d/override.conf
-# - config/includes.chroot/etc/systemd/system/sddm.service.d/override.conf
 # NetworkManager configuration provided by overlay:
 # - config/includes.chroot/etc/NetworkManager/NetworkManager.conf
 
@@ -602,9 +627,9 @@ EOF
 # - config/includes.chroot/usr/local/bin/gyros-network-setup.sh
 # Service is enabled via 99-gyros.preset
 
-# SDDM autologin service provided by overlay files:
-# - config/includes.chroot/usr/local/bin/setup-sddm-autologin.sh
-# - config/includes.chroot/etc/systemd/system/sddm-autologin-setup.service
+# LightDM autologin service provided by overlay files:
+# - config/includes.chroot/usr/local/bin/setup-lightdm-autologin.sh
+# - config/includes.chroot/etc/systemd/system/lightdm-autologin-setup.service
 # Service is enabled via 99-gyros.preset (applied by preset-all above)
 
 # Generate machine-id (will be regenerated on first boot)
@@ -640,8 +665,6 @@ log "[+] Cleaning up chroot..."
 rm -rf "${CHROOT_DIR}"/var/lib/apt/lists/*
 rm -rf "${CHROOT_DIR}"/tmp/*
 rm -f "${CHROOT_DIR}/usr/sbin/policy-rc.d"
-rm -f "${CHROOT_DIR}/sbin/initctl"
-chroot "${CHROOT_DIR}" dpkg-divert --rename --remove /sbin/initctl 2>/dev/null || true
 
 # Remove unused locales to reduce image size (keep English only)
 log "[+] Removing unused locales..."
@@ -775,7 +798,7 @@ insmod gfxterm
 insmod png
 
 set gfxmode=auto
-terminal_output gfxterm
+terminal_output gfxterm || terminal_output console
 
 # Locate the boot media by its .disk/info marker file
 search --no-floppy --set=root --file /.disk/info
@@ -901,6 +924,7 @@ EOFGRUB
 safe_mkdir "${GRUB_CACHE_DIR}"
 GRUB_ELTORITO_CACHE="${GRUB_CACHE_DIR}/bios_eltorito.img"
 GRUB_EFI_CACHE="${GRUB_CACHE_DIR}/efiboot.img"
+EFI_IMG="${IMAGE_DIR}/boot/grub/efiboot.img"
 
 # GRUB/shim images only need rebuilding if packages change (rare)
 GRUB_VERSION_FILE="${GRUB_CACHE_DIR}/grub-version"
@@ -935,7 +959,6 @@ else
 
   # ── Create EFI boot image with Secure Boot support ──
   log "[+] Creating EFI boot image..."
-  EFI_IMG="${IMAGE_DIR}/boot/grub/efiboot.img"
 
   # Secure Boot chain: firmware loads shim (bootx64.efi) → shim loads grubx64.efi
   # Size: shim (~1.3MB) + GRUB (~1.8MB) + MOK (~1.2MB) + config + FAT overhead
@@ -987,7 +1010,7 @@ ISO_PATH="${WORKDIR}/${ISO_NAME}"
 VOLID=$(echo "${IMAGE_NAME}" | tr '[:lower:]' '[:upper:]' | tr '-' '_' | cut -c1-32)
 
 # Create hybrid ISO with proper BIOS + UEFI/Secure Boot support
-# This matches the Ubuntu 22.04+ official ISO structure (per xorriso author Thomas Schmitt).
+# This matches the Ubuntu official ISO structure (per xorriso author Thomas Schmitt).
 # Key flags explained:
 #   -r                        Rock Ridge extensions (POSIX attrs, long filenames)
 #   -partition_offset 16      Sector alignment (avoids ISO9660/MBR overlap)
@@ -1061,7 +1084,8 @@ echo " For faster debug builds:"
 echo "   sudo ./build.sh --fast"
 echo ""
 echo " Write to USB:"
-echo "   sudo dd if=${ISO_PATH} of=/dev/sdX bs=4M status=progress oflag=sync"
+echo "   udisksctl unmount -b /dev/sdX1"
+echo "   sudo dd if=${ISO_PATH} of=/dev/sdX bs=4M status=progress conv=fsync"
 echo ""
 echo " Test in QEMU (BIOS):"
 echo "   qemu-system-x86_64 -m 4096 -cdrom ${ISO_PATH}"
