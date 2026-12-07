@@ -43,7 +43,7 @@ flowchart TB
 ## Testing
 
 - [`qemu-smoke.py`](tests/qemu-smoke.py) checks Secure Boot, wired networking, and the live verifier. It opens Mousepad and LibreWolf after USB removal, checks the internal disk hash, and checks that a home-directory marker disappears on reboot. `--firmware bios` uses SeaBIOS. Logs go to `build/qemu-logs`.
-- CI adds a serial console through the GRUB editor for UEFI smoke tests. The runner waits for the graphical target before launching its desktop checks. The ISO retains its normal boot arguments.
+- `--serial-console` enables a serial console in the GRUB editor for a UEFI smoke test and waits for the graphical target before launching the desktop checks.
 - The default test checks strict DMA invalidation with a virtual Intel IOMMU. `--mor` checks lazy invalidation. Both use a software TPM and a shared 4 MiB OVMF variable store. They check that the locked request rejects a clear and that firmware clears the request bit and lock on reboot into vanilla.
 - Repeat Secure Boot and USB-removal tests on a physical PC before a public release.
 
@@ -55,8 +55,8 @@ flowchart TB
 
 ## Releases and updates
 
-- GitHub Actions uses hosted `ubuntu-26.04`. Builds run on pushes and pull requests to `main`, `v*` tags, the weekly schedule, and manual runs. The builder uses KVM when available. The boot tests run in parallel on the same emulated CPU model.
-- The build hands the ISO to the boot jobs as `gyros-boot-candidate`. CI uploads `gyros-fedora45` after all three UEFI entries pass with Secure Boot and vanilla passes on BIOS. It uploads `builder-logs` and one `qemu-logs-*` artifact per profile when logs exist.
+- GitHub Actions uses hosted `ubuntu-26.04`. Builds run on pushes and pull requests to `main`, `v*` tags, the weekly schedule, and manual runs. The builder uses KVM when available.
+- CI uploads the checksummed ISO and manifest as `gyros-fedora45`. It uploads the serial log as `builder-logs` when available. Run the QEMU boot tests locally.
 - Scheduled runs, pushes of `v*` tags, and default-branch manual runs with `publish` enabled can publish. CI checks and signs `SHA256SUMS` for the ISO, `rpm-manifest.txt`, and `build-info.txt`. The live system records the image name and build date in `/etc/gyros-build`.
 - Set the `RELEASE_SIGNING_KEY` secret to the armored OpenPGP private key. Set the `RELEASE_SIGNING_FINGERPRINT` variable to its fingerprint. Share the public key and fingerprint through a trusted channel.
 - Rebase before Fedora reaches end of life. Update the recipe pin and builder image, build a stock ISO, and repeat the boot and policy tests.

@@ -41,7 +41,7 @@ GyrOS masks Avahi discovery, WWAN through ModemManager, and the systemd debug sh
 
 The build places the ISO, package manifest, build metadata, and checksums in `build/fedora/build.*`. Use `--stock` with either build command to compose the original Fedora Xfce profile for comparison.
 
-GitHub Actions runs the same QEMU wrapper on hosted Ubuntu 26.04 and uploads the tested ISO as the `gyros-fedora45` artifact. The build and signing jobs are described in [Releases and updates](INTERNALS.md#releases-and-updates).
+GitHub Actions runs the same builder VM on hosted Ubuntu 26.04 and uploads the checksummed ISO as the `gyros-fedora45` artifact. Run the boot tests locally. See [Releases and updates](INTERNALS.md#releases-and-updates).
 
 ### Build with the hardened kernel
 
