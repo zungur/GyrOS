@@ -27,8 +27,9 @@ MOR_OVMF_FIRMWARE = (
     OVMF_FIRMWARE[1],
 )
 SHIFTED_KEYS = {"|": "backslash", ":": "semicolon", "_": "minus"}
-KEYS = {"/": "slash", ".": "dot", "-": "minus", " ": "spc", "'": "apostrophe"}
+KEYS = {"/": "slash", ".": "dot", "-": "minus", " ": "spc", "'": "apostrophe", "=": "equal", ",": "comma"}
 KEYS.update({key: key for key in string.ascii_lowercase + string.digits})
+KEYS.update({key.upper(): f"shift-{key}" for key in string.ascii_lowercase})
 KEYS.update({key: f"shift-{value}" for key, value in SHIFTED_KEYS.items()})
 
 
@@ -61,9 +62,12 @@ class QMP:
             raise RuntimeError(result)
         time.sleep(0.018)
 
-    def type_line(self, line):
-        for character in line:
+    def type_text(self, text):
+        for character in text:
             self.key(KEYS[character])
+
+    def type_line(self, line):
+        self.type_text(line)
         time.sleep(0.35)
         self.key("ret")
 
@@ -217,7 +221,25 @@ def require_no_writes(qmp, drive):
         raise RuntimeError(f"Guest wrote to {drive}.")
 
 
-def poll_guest(qmp, process, server, serial, timeout):
+def boot_with_serial_console(qmp, serial, entry_index):
+    for _ in range(entry_index):
+        qmp.key("down")
+    qmp.key("e")
+    deadline = time.monotonic() + 15
+    while "initrd ($root)" not in serial.read_text(errors="replace"):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("GRUB did not open the entry editor.")
+        time.sleep(0.25)
+
+    # Move past GRUB's setparams line and the blank line to the Linux command.
+    qmp.key("down")
+    qmp.key("down")
+    qmp.key("ctrl-e")
+    qmp.type_text(" console=tty0 console=ttyS0,115200n8 loglevel=6 systemd.show_status=yes")
+    qmp.key("f10")
+
+
+def poll_guest(qmp, process, server, serial, timeout, serial_console):
     deadline = time.monotonic() + timeout
     next_launch = time.monotonic() + 28
     menu_entry = None
@@ -226,6 +248,10 @@ def poll_guest(qmp, process, server, serial, timeout):
             menu_entry = "Start GyrOS (vanilla)", "b"
         elif server.entry == "lazy":
             menu_entry = "Start GyrOS with UEFI memory overwrite and lazy IOMMU", "m"
+    serial_entry = None
+    if serial_console:
+        serial_entry = {None: 0, "m": 1, "b": 2}[menu_entry[1] if menu_entry else None]
+    graphical_ready = not serial_console
     started = False
     while time.monotonic() < deadline:
         output = serial.read_text(errors="replace") if serial.exists() else ""
@@ -250,12 +276,22 @@ def poll_guest(qmp, process, server, serial, timeout):
                 return
         if process.poll() is not None:
             raise RuntimeError(f"QEMU exited before the guest passed. Serial output:\n{output}")
-        if menu_entry:
+        if serial_entry is not None:
+            if "Troubleshooting -->" in output:
+                boot_with_serial_console(qmp, serial, serial_entry)
+                serial_entry = None
+                menu_entry = None
+        elif menu_entry:
             title, hotkey = menu_entry
             if title in output:
                 qmp.key(hotkey)
                 menu_entry = None
                 next_launch = time.monotonic() + 25
+        elif serial_console and not graphical_ready:
+            graphical_ready = any("Reached target" in line and "graphical.target" in line
+                                  for line in output.splitlines())
+            if graphical_ready:
+                next_launch = time.monotonic() + 3
         elif not started and time.monotonic() > next_launch:
             launch_guest_test(qmp, server.guest_url)
             next_launch = time.monotonic() + 14
@@ -271,6 +307,8 @@ def main():
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto",
                         help="Select hardware acceleration or software emulation")
     parser.add_argument("--firmware", choices=("uefi", "bios"), default="uefi")
+    parser.add_argument("--serial-console", action="store_true",
+                        help="Enable the kernel serial console for a UEFI boot test only")
     entry = parser.add_mutually_exclusive_group()
     entry.add_argument("--mor", dest="entry", action="store_const", const="lazy",
                        help="Test UEFI memory overwrite with lazy IOMMU invalidation")
@@ -288,6 +326,8 @@ def main():
         args.accel = "kvm" if kvm_available else "tcg"
     elif args.accel == "kvm" and not kvm_available:
         parser.error("--accel kvm requires access to /dev/kvm")
+    if args.serial_console and args.firmware != "uefi":
+        parser.error("--serial-console requires UEFI firmware")
     args.entry = args.entry or ("strict" if args.firmware == "uefi" else "vanilla")
     args.mor = args.entry != "vanilla"
     if args.mor and (args.firmware != "uefi" or shutil.which("swtpm") is None):
@@ -323,10 +363,13 @@ def main():
                                 time.sleep(0.1)
                             qmp = QMP(qmp_path)
                             try:
-                                poll_guest(qmp, process, server, serial, args.timeout)
+                                poll_guest(qmp, process, server, serial, args.timeout, args.serial_console)
                             except (RuntimeError, TimeoutError):
                                 if process.poll() is None:
                                     qmp.execute("screendump", filename=str((run / f"{phase}.ppm").resolve()))
+                                    with (run / f"{phase}.qmp.json").open("w") as diagnostic:
+                                        json.dump({"status": qmp.execute("query-status"),
+                                                   "disks": qmp.execute("query-blockstats")}, diagnostic, indent=2)
                                 raise
                             finally:
                                 qmp.close()

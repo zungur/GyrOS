@@ -43,6 +43,7 @@ flowchart TB
 ## Testing
 
 - [`qemu-smoke.py`](tests/qemu-smoke.py) checks Secure Boot, wired networking, and the live verifier. It opens Mousepad and LibreWolf after USB removal, checks the internal disk hash, and checks that a home-directory marker disappears on reboot. `--firmware bios` uses SeaBIOS. Logs go to `build/qemu-logs`.
+- CI adds a serial console through the GRUB editor for UEFI smoke tests. The runner waits for the graphical target before launching its desktop checks. The ISO retains its normal boot arguments.
 - The default test checks strict DMA invalidation with a virtual Intel IOMMU. `--mor` checks lazy invalidation. Both use a software TPM and a shared 4 MiB OVMF variable store. They check that the locked request rejects a clear and that firmware clears the request bit and lock on reboot into vanilla.
 - Repeat Secure Boot and USB-removal tests on a physical PC before a public release.
 

@@ -52,11 +52,17 @@ jobs:
           shopt -s nullglob
           images=(build/fedora/build.*/gyros-*.iso)
           test "${#images[@]}" -eq 1
+          {
+            qemu-system-x86_64 --version
+            dpkg-query -W ovmf
+            sha256sum /usr/share/OVMF/OVMF_CODE_4M.secboot.fd /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+            cat "${images[0]%/*}/build-info.txt"
+          } > build/qemu-logs/boot-environment.log
           # Use the same emulated CPU on hosted runners for every boot test.
           smoke=(python3 tests/qemu-smoke.py --accel tcg --timeout 480)
-          "${smoke[@]}" "${images[0]}"
-          "${smoke[@]}" --mor --logs build/qemu-logs/mor "${images[0]}"
-          "${smoke[@]}" --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"
+          "${smoke[@]}" --serial-console "${images[0]}"
+          "${smoke[@]}" --serial-console --mor --logs build/qemu-logs/mor "${images[0]}"
+          "${smoke[@]}" --serial-console --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"
           "${smoke[@]}" --firmware bios "${images[0]}"
           printf 'directory=%s\n' "${images[0]%/*}" >> "$GITHUB_OUTPUT"
 
