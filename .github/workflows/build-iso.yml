@@ -21,7 +21,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-26.04
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,8 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            acl ca-certificates curl e2fsprogs fdisk openssh-client ovmf python3 \
-            qemu-system-x86 qemu-utils swtpm xorriso
+            acl ca-certificates curl openssh-client qemu-system-x86 qemu-utils xorriso
           if [[ -c /dev/kvm && ! ( -r /dev/kvm && -w /dev/kvm ) ]]; then
             sudo setfacl -m "u:$(id -u):rw" /dev/kvm
           fi
@@ -44,41 +43,107 @@ jobs:
           df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
       - name: Compose from Fedora stable repositories
-        run: ./scripts/build-in-vm.sh
-
-      - name: Test the ISO in QEMU
-        id: tested
+        id: compose
         run: |
+          ./scripts/build-in-vm.sh
           shopt -s nullglob
           images=(build/fedora/build.*/gyros-*.iso)
           test "${#images[@]}" -eq 1
+          printf 'directory=%s\n' "${images[0]%/*}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload builder serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: builder-logs
+          path: build/qemu-logs/builder/
+          if-no-files-found: ignore
+
+      - name: Pass the ISO to the boot tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: gyros-boot-candidate
+          path: ${{ steps.compose.outputs.directory }}/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  boot:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [strict, lazy, vanilla, bios]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install QEMU boot test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            e2fsprogs fdisk ovmf python3 qemu-system-x86 swtpm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: gyros-boot-candidate
+          path: build/candidate
+
+      - name: Test the ISO in QEMU
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          (cd build/candidate && sha256sum -c SHA256SUMS)
+          shopt -s nullglob
+          images=(build/candidate/gyros-*.iso)
+          test "${#images[@]}" -eq 1
+          mkdir -p build/qemu-logs
           {
             qemu-system-x86_64 --version
             dpkg-query -W ovmf
             sha256sum /usr/share/OVMF/OVMF_CODE_4M.secboot.fd /usr/share/OVMF/OVMF_VARS_4M.ms.fd
-            cat "${images[0]%/*}/build-info.txt"
+            cat build/candidate/build-info.txt
           } > build/qemu-logs/boot-environment.log
           # Use the same emulated CPU on hosted runners for every boot test.
-          smoke=(python3 tests/qemu-smoke.py --accel tcg --timeout 600 --shutdown-timeout 240)
-          "${smoke[@]}" --serial-console "${images[0]}"
-          "${smoke[@]}" --serial-console --mor --logs build/qemu-logs/mor "${images[0]}"
-          "${smoke[@]}" --serial-console --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"
-          "${smoke[@]}" --firmware bios "${images[0]}"
-          printf 'directory=%s\n' "${images[0]%/*}" >> "$GITHUB_OUTPUT"
+          smoke=(python3 tests/qemu-smoke.py --accel tcg --timeout 1200 --shutdown-timeout 300)
+          case "$PROFILE" in
+            strict) "${smoke[@]}" --serial-console "${images[0]}" ;;
+            lazy) "${smoke[@]}" --serial-console --mor "${images[0]}" ;;
+            vanilla) "${smoke[@]}" --serial-console --vanilla --iommu "${images[0]}" ;;
+            bios) "${smoke[@]}" --firmware bios "${images[0]}" ;;
+            *) printf 'Unexpected boot profile: %s\n' "$PROFILE" >&2; exit 2 ;;
+          esac
 
-      - name: Upload builder and QEMU logs
+      - name: Upload QEMU logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qemu-logs
+          name: qemu-logs-${{ matrix.profile }}
           path: build/qemu-logs/
           if-no-files-found: ignore
+
+  validated-image:
+    needs: [build, boot]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gyros-boot-candidate
+          path: build/candidate
+
+      - name: Verify the tested image
+        working-directory: build/candidate
+        run: sha256sum -c SHA256SUMS
 
       - name: Upload tested image and manifest
         uses: actions/upload-artifact@v4
         with:
           name: gyros-fedora45
-          path: ${{ steps.tested.outputs.directory }}/
+          path: build/candidate/
           compression-level: 0
           if-no-files-found: error
 
@@ -88,7 +153,7 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' &&
        github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.publish)
-    needs: build
+    needs: validated-image
     runs-on: ubuntu-26.04
     permissions:
       contents: write

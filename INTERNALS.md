@@ -55,8 +55,8 @@ flowchart TB
 
 ## Releases and updates
 
-- Both GitHub Actions jobs use hosted `ubuntu-26.04`. Builds run on pushes and pull requests to `main`, `v*` tags, the weekly schedule, and manual runs. The builder uses KVM when available. The boot tests use the same emulated CPU across hosted runners.
-- CI uploads `gyros-fedora45` after all three UEFI entries pass with Secure Boot and vanilla passes on BIOS. It uploads builder and QEMU logs in `qemu-logs` even on failure if logs exist.
+- GitHub Actions uses hosted `ubuntu-26.04`. Builds run on pushes and pull requests to `main`, `v*` tags, the weekly schedule, and manual runs. The builder uses KVM when available. The boot tests run in parallel on the same emulated CPU model.
+- The build hands the ISO to the boot jobs as `gyros-boot-candidate`. CI uploads `gyros-fedora45` after all three UEFI entries pass with Secure Boot and vanilla passes on BIOS. It uploads `builder-logs` and one `qemu-logs-*` artifact per profile when logs exist.
 - Scheduled runs, pushes of `v*` tags, and default-branch manual runs with `publish` enabled can publish. CI checks and signs `SHA256SUMS` for the ISO, `rpm-manifest.txt`, and `build-info.txt`. The live system records the image name and build date in `/etc/gyros-build`.
 - Set the `RELEASE_SIGNING_KEY` secret to the armored OpenPGP private key. Set the `RELEASE_SIGNING_FINGERPRINT` variable to its fingerprint. Share the public key and fingerprint through a trusted channel.
 - Rebase before Fedora reaches end of life. Update the recipe pin and builder image, build a stock ISO, and repeat the boot and policy tests.
