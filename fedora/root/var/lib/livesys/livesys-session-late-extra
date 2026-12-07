@@ -1,0 +1,4 @@
+# Apply GyrOS's Xfce helper defaults after livesys initializes the session.
+install -m 0644 -o liveuser -g liveuser \
+    /etc/xdg/xfce4/helpers.rc /home/liveuser/.config/xfce4/helpers.rc
+restorecon /home/liveuser/.config/xfce4/helpers.rc

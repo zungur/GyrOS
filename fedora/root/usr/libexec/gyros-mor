@@ -1,0 +1,95 @@
+"""Arm or inspect the firmware memory-clear request."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+
+EFIVARS = Path("/sys/firmware/efi/efivars")
+# TCG-defined variable namespaces, shared by all compliant firmware.
+REQUEST = EFIVARS / "MemoryOverwriteRequestControl-e20939be-32d4-41be-a150-897f85d49829"
+LOCK = EFIVARS / "MemoryOverwriteRequestControlLock-bb983ccf-151d-40e1-a07b-4a17be168292"
+ATTRIBUTES = b"\x07\x00\x00\x00"  # Nonvolatile, boot service, runtime.
+CLEAR_MEMORY = 0x01
+ARMED = CLEAR_MEMORY | 0x10  # ClearMemory and DisableAutoDetect.
+
+
+def read_variable(path):
+    data = path.read_bytes()
+    if len(data) != 5 or data[:4] != ATTRIBUTES:
+        raise ValueError(f"Unexpected format for {path.name}")
+    return data[4]
+
+
+def write_variable(path, value):
+    flags = subprocess.check_output(["lsattr", "-d", path], text=True).split()[0]
+    immutable = "i" in flags
+    if immutable:
+        subprocess.run(["chattr", "-i", path], check=True)
+    try:
+        data = ATTRIBUTES + bytes([value])
+        # efivarfs expects attributes and payload in a single write.
+        with path.open("r+b", buffering=0) as variable:
+            if variable.write(data) != len(data):
+                raise OSError(f"Short write to {path.name}")
+    finally:
+        if immutable:
+            subprocess.run(["chattr", "+i", path], check=True)
+
+
+def arm():
+    request = read_variable(REQUEST)
+    lock = read_variable(LOCK)
+    if lock == 0:
+        if request != ARMED:
+            write_variable(REQUEST, ARMED)
+        if read_variable(REQUEST) != ARMED:
+            raise RuntimeError("Firmware did not retain the MOR request")
+        write_variable(LOCK, 1)
+    if read_variable(REQUEST) != ARMED or read_variable(LOCK) != 1:
+        raise RuntimeError("Firmware did not report a locked MOR request")
+
+
+def verify(phase):
+    if not EFIVARS.is_dir():
+        raise RuntimeError("EFI variables are unavailable. Boot GyrOS in UEFI mode.")
+    mor_enabled = "gyros.mor=1" in Path("/proc/cmdline").read_text().split()
+    if phase == "before" and not mor_enabled:
+        raise RuntimeError("Boot either GyrOS entry with UEFI memory overwrite first.")
+    if phase == "after" and mor_enabled:
+        raise RuntimeError("After reboot, select 'Start GyrOS (vanilla)'.")
+    try:
+        request = read_variable(REQUEST)
+        lock = read_variable(LOCK)
+    except FileNotFoundError as error:
+        raise RuntimeError(f"Firmware did not expose {Path(error.filename).name}.") from error
+    print(f"MOR request: 0x{request:02x}, lock: 0x{lock:02x}", flush=True)
+    if phase == "before":
+        if request != ARMED or lock != 1:
+            raise RuntimeError("Expected the MOR request to be armed and locked.")
+        print("PASS: MOR request is armed and locked. Save this result and reboot into 'Start GyrOS (vanilla)'.")
+    else:
+        if request & CLEAR_MEMORY or lock != 0:
+            raise RuntimeError("Expected the MOR request bit to be clear and the lock to be reset.")
+        print("PASS: MOR request bit is clear and the lock is reset.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["verify"]:
+        parser = argparse.ArgumentParser(prog="verify-gyros-mor", description="Read the current UEFI MOR state.")
+        parser.add_argument("phase", choices=("before", "after"))
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            verify(args.phase)
+        except (OSError, RuntimeError, ValueError) as error:
+            sys.exit(f"FAIL: {error}")
+        sys.exit(0)
+
+    if len(sys.argv) != 1:
+        sys.exit("Unexpected arguments. Use verify-gyros-mor before or after to check MOR.")
+    try:
+        arm()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Could not verify a locked UEFI Memory Overwrite Request: {error}")
+    print("UEFI Memory Overwrite Request armed and locked until reset")

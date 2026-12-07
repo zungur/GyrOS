@@ -1,0 +1,2 @@
+# Keep internal disks out of desktop volume management.
+SUBSYSTEM=="block", ENV{ID_BUS}!="usb", ENV{UDISKS_IGNORE}="1"

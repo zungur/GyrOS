@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone target="DROP">
+  <short>GyrOS live</short>
+  <description>Drop unsolicited inbound traffic on live network interfaces.</description>
+  <service name="dhcpv6-client"/>
+</zone>

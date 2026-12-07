@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2329 # check invokes each function passed as an argument.
+set -euo pipefail
+
+if (( EUID != 0 )); then
+    echo 'Run sudo verify-gyros.' >&2
+    exit 2
+fi
+
+failures=0
+check() {
+    local label=$1
+    shift
+    if "$@"; then
+        printf 'PASS %s\n' "$label"
+    else
+        printf 'FAIL %s\n' "$label" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+command_line_has() {
+    local cmdline
+    read -r cmdline < /proc/cmdline
+    [[ " $cmdline " == *" $1 "* ]]
+}
+
+hardened_kernel_config() {
+    local setting config
+    config="/boot/config-$(uname -r)"
+    while IFS= read -r setting; do
+        grep -Fxq "$setting" "$config" || return 1
+    done < /etc/gyros-kernel.config
+}
+
+translated_iommu_args() {
+    local argument
+    while IFS= read -r argument; do
+        command_line_has "$argument" || return 1
+    done < /etc/gyros-iommu-args
+}
+
+ram_root() {
+    local image=/run/initramfs/squashed.img
+    [[ $(findmnt -nro FSTYPE /) == overlay ]] &&
+        [[ -f $image && $(findmnt -nro FSTYPE --target "$image") == tmpfs ]] &&
+        [[ -n $(losetup -j "$image") ]]
+}
+
+no_swap() {
+    [[ -z $(swapon --noheadings --show) ]]
+}
+
+has_context() {
+    local path=$1 type=$2
+    [[ $(stat -c %C "$path") == *":$type:"* ]]
+}
+
+service_domain() {
+    local pid context
+    pid=$(systemctl show --property=MainPID --value "$1")
+    [[ $pid -gt 0 ]] || return 1
+    context=$(tr -d '\000' < "/proc/$pid/attr/current")
+    [[ $context == *":$2:"* ]]
+}
+
+default_firewall() {
+    local zone
+    [[ $(firewall-cmd --get-default-zone) == gyros ]] || return 1
+    zone=$(firewall-cmd --zone=gyros --list-all) || return 1
+    grep -Eq '^[[:space:]]+target:[[:space:]]+DROP$' <<< "$zone"
+}
+
+units_masked() {
+    local unit
+    for unit do
+        [[ $(systemctl is-enabled "$unit" 2>/dev/null) == masked ]] || return 1
+    done
+}
+
+network_manager_sandbox() {
+    local setting
+    for setting in RestrictNamespaces MemoryDenyWriteExecute; do
+        [[ $(systemctl show --value --property="$setting" NetworkManager.service) == yes ]] || return 1
+    done
+}
+
+check 'Fedora copy-to-RAM argument' command_line_has rd.live.ram=1
+check 'Overlay root with a loop-backed image on tmpfs' ram_root
+check 'Kernel zeros freed pages' command_line_has init_on_free=1
+check 'Kernel stack variables are zero-initialized' grep -Fxq 'CONFIG_INIT_STACK_ALL_ZERO=y' "/boot/config-$(uname -r)"
+check 'Kernel requests stack-offset randomization' command_line_has randomize_kstack_offset=on
+check 'Kernel requests page-table isolation' command_line_has pti=on
+check 'Kernel disables the 32-bit x86 ABI' command_line_has ia32_emulation=0
+if [[ -d /sys/firmware/efi ]]; then
+    check 'EFI stub requests early PCI DMA protection' command_line_has efi=disable_early_pci_dma
+fi
+check 'Swap is inactive' no_swap
+check 'Swap and sleep targets are masked' units_masked swap.target sleep.target suspend.target \
+    hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+check 'Discovery, mobile broadband, and debug shell units are masked' units_masked \
+    avahi-daemon.service avahi-daemon.socket ModemManager.service debug-shell.service
+check 'SELinux is enforcing' test "$(getenforce)" = Enforcing
+check 'SELinux labels /etc/shadow' has_context /etc/shadow shadow_t
+check 'NetworkManager runs in its SELinux domain' service_domain NetworkManager.service NetworkManager_t
+check 'NetworkManager sandbox is enabled' network_manager_sandbox
+check 'firewalld runs in its SELinux domain' service_domain firewalld.service firewalld_t
+check 'Default firewall zone drops unsolicited inbound traffic' default_firewall
+check 'LibreWolf RPM is installed' rpm -q librewolf
+check 'LightDM is active' systemctl is-active --quiet lightdm.service
+if grep -Fxq 'kernel_profile=hardened' /etc/gyros-build; then
+    check 'Custom kernel enables CFI, stack erasure and page-table checking' hardened_kernel_config
+fi
+if command_line_has iommu.strict=1 || command_line_has iommu.strict=0; then
+    check 'Kernel requests translated DMA through the IOMMU' translated_iommu_args
+fi
+exit "$((failures > 0))"

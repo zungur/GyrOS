@@ -1,0 +1,11 @@
+[Unit]
+Description=Arm the UEFI Memory Overwrite Request
+ConditionKernelCommandLine=gyros.mor=1
+ConditionPathIsMountPoint=/sys/firmware/efi/efivars
+After=sys-firmware-efi-efivars.mount
+Before=lightdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/libexec/gyros-mor
+RemainAfterExit=yes

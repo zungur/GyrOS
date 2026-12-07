@@ -1,12 +1,12 @@
 # Build output
 build/
 
-# Package cache
-.cache/
-
 # ISO images and checksums
 *.iso
 *.iso.sha256
 
 # Test images (QEMU)
 *.img
+
+# Python bytecode
+__pycache__/

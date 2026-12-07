@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Icon=librewolf
+Type=X-XFCE-Helper
+Name=LibreWolf
+StartupNotify=false
+X-XFCE-Binaries=librewolf;
+X-XFCE-Category=WebBrowser
+X-XFCE-Commands=%B;
+X-XFCE-CommandsWithParameter=%B %s;

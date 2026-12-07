@@ -1,0 +1,33 @@
+<image>
+    <profiles>
+        <profile name="GyrOS-Live" description="GyrOS Xfce RAM-only live ISO">
+            <requires profile="Xfce-Live"/>
+        </profile>
+    </profiles>
+    <repository type="rpm-md" alias="librewolf" profiles="GyrOS-Live"
+                repository_gpgcheck="true" package_gpgcheck="true" customize="librewolf-repo.sh">
+        <source path="https://repo.librewolf.net">
+            <signing key="this://librewolf-signing.asc"/>
+        </source>
+    </repository>
+    <packages type="image" profiles="GyrOS-Live">
+        <package name="curl"/>
+        <package name="e2fsprogs"/>
+        <package name="firewalld"/>
+        <package name="librewolf"/>
+        <package name="mousepad"/>
+        <package name="papirus-icon-theme"/>
+        <package name="pipewire-pulseaudio"/>
+        <package name="policycoreutils"/>
+        <package name="selinux-policy-targeted"/>
+        <package name="sudo"/>
+        <package name="wireplumber"/>
+        <package name="xfce4-pulseaudio-plugin"/>
+        <package name="xfce4-terminal"/>
+        <package name="xfce4-whiskermenu-plugin"/>
+        <package name="xprop"/>
+        <package name="xorg-x11-server-Xorg"/>
+        <ignore name="firefox"/>
+        <ignore name="firefox-langpacks"/>
+    </packages>
+</image>

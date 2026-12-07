@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=LibreWolf
+Comment=Web browser
+Exec=librewolf %u
+Icon=librewolf
+Terminal=false
+Categories=Network;WebBrowser;

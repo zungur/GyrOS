@@ -3,106 +3,132 @@ name: Build GyrOS ISO
 on:
   push:
     branches: [main]
-    tags:
-      - 'v*'
+    tags: ['v*']
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '37 8 * * 2'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a tested refresh for an expedited update
+        type: boolean
+        default: false
 
-env:
-  IMAGE_NAME: gyros
-  DEBIAN_FRONTEND: noninteractive
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04  # GitHub-hosted runner image; the ISO build runs in ubuntu:26.04
-    permissions:
-      contents: write  # softprops/action-gh-release needs this on v* tags
-    container:
-      image: ubuntu:26.04
-      options: --privileged  # debootstrap/chroot bind-mounts + loop EFI image
-
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
     steps:
-      - name: Install container prerequisites
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Ubuntu build and test tools
         run: |
-          apt-get update
-          apt-get install -y git sudo ca-certificates
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            acl ca-certificates curl e2fsprogs fdisk openssh-client ovmf python3 \
+            qemu-system-x86 qemu-utils swtpm xorriso
+          if [[ -c /dev/kvm && ! ( -r /dev/kvm && -w /dev/kvm ) ]]; then
+            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          fi
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            echo 'QEMU will use KVM acceleration.'
+          else
+            echo 'QEMU will use software emulation.'
+          fi
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - name: Compose from Fedora stable repositories
+        run: ./scripts/build-in-vm.sh
 
-      - name: Fix script permissions
-        run: chmod +x build.sh scripts/*.sh
-
-      - name: Install build dependencies
-        run: ./scripts/ensure-deps.sh
-
-      - name: Validate configuration
-        run: ./scripts/validate.sh
-
-      - name: Build ISO (Release mode for tags)
-        if: startsWith(github.ref, 'refs/tags/')
-        run: ./build.sh --release
-
-      - name: Build ISO (Default mode)
-        if: "!startsWith(github.ref, 'refs/tags/')"
-        run: ./build.sh
-
-      - name: Get ISO filename
-        id: iso
+      - name: Test the ISO in QEMU
+        id: tested
         run: |
-          ISO_FILE=$(ls build/gyros-*.iso | head -n1)
-          ISO_NAME=$(basename "$ISO_FILE")
-          echo "file=$ISO_FILE" >> $GITHUB_OUTPUT
-          echo "name=$ISO_NAME" >> $GITHUB_OUTPUT
-          echo "sha256=$(sha256sum "$ISO_FILE" | awk '{print $1}')" >> $GITHUB_OUTPUT
+          shopt -s nullglob
+          images=(build/fedora/build.*/gyros-*.iso)
+          test "${#images[@]}" -eq 1
+          python3 tests/qemu-smoke.py "${images[0]}"
+          python3 tests/qemu-smoke.py --mor --logs build/qemu-logs/mor "${images[0]}"
+          python3 tests/qemu-smoke.py --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"
+          python3 tests/qemu-smoke.py --firmware bios "${images[0]}"
+          printf 'directory=%s\n' "${images[0]%/*}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload ISO artifact
+      - name: Upload builder and QEMU logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.iso.outputs.name }}
-          path: ${{ steps.iso.outputs.file }}
-          retention-days: 30
-          compression-level: 0  # ISO already compressed
+          name: qemu-logs
+          path: build/qemu-logs/
+          if-no-files-found: ignore
 
-      - name: Create checksums file
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Upload tested image and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: gyros-fedora45
+          path: ${{ steps.tested.outputs.directory }}/
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.publish)
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Install signing tools
         run: |
-          cd build
-          sha256sum *.iso > SHA256SUMS
-          sha512sum *.iso > SHA512SUMS
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnupg
 
-      - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/download-artifact@v4
+        with:
+          name: gyros-fedora45
+          path: release
+
+      - name: Verify and sign checksums
+        id: sign
+        working-directory: release
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_FINGERPRINT: ${{ vars.RELEASE_SIGNING_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          : "${RELEASE_SIGNING_KEY:?Configure the release OpenPGP private key secret}"
+          : "${RELEASE_SIGNING_FINGERPRINT:?Configure the release key fingerprint variable}"
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill all && rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --import
+          sha256sum -c SHA256SUMS
+          gpg --batch --local-user "$RELEASE_SIGNING_FINGERPRINT" --armor --detach-sign SHA256SUMS
+          gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          tag=${GITHUB_REF_NAME}
+          if [[ $GITHUB_REF != refs/tags/v* ]]; then
+            image=$(sed -n 's/^image=//p' build-info.txt)
+            tag=${image%.iso}
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish ISO, signed checksums, and package versions
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.sign.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: release/build-info.txt
+          fail_on_unmatched_files: true
           files: |
-            build/*.iso
-            build/SHA256SUMS
-            build/SHA512SUMS
-          body: |
-            ## GyrOS ${{ github.ref_name }}
-
-            Secure RAM-only Ubuntu live ISO
-
-            ### Verification
-            ```
-            SHA256: ${{ steps.iso.outputs.sha256 }}
-            ```
-
-            ### Installation
-            ```bash
-            udisksctl unmount -b /dev/sdX1
-            sudo dd if=${{ steps.iso.outputs.name }} of=/dev/sdX bs=4M status=progress conv=fsync
-            ```
-
-            ### QEMU Testing
-            ```bash
-            qemu-system-x86_64 -enable-kvm -smp 4 -cpu host -m 4096 \
-              -cdrom ${{ steps.iso.outputs.name }} \
-              -netdev user,id=net0 -device virtio-net,netdev=net0
-            ```
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            release/*.iso
+            release/SHA256SUMS
+            release/SHA256SUMS.asc
+            release/build-info.txt
+            release/rpm-manifest.txt

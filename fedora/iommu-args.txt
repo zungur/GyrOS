@@ -1,0 +1,2 @@
+iommu.passthrough=0
+intel_iommu=on
