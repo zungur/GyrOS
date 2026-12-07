@@ -2,7 +2,7 @@
 
 GyrOS is a Fedora 45 Xfce live system for x86-64 PCs. It copies its live filesystem into RAM so you can unplug the boot USB after reaching the desktop. Changes made to the live system disappear when you shut down. GyrOS disables swap and sleep and leaves internal disks unmounted by default.
 
-![GyrOS in QEMU showing the Xfce desktop and Gyrfalcon wallpaper](qemu-screenshot.png)
+![GyrOS on Fedora 45 in QEMU showing the Xfce desktop and Gyrfalcon wallpaper](gyros-fedora-xfce.png)
 
 The kernel runs with `init_on_free=1`, which zeros freed pages and heap objects. Data that is still allocated at power-off is outside that guarantee.
 

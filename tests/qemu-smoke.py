@@ -154,7 +154,7 @@ def boot(args, work, disk, stick, serial, qmp_path):
         command += ["-vnc", args.vnc]
     if args.iommu:
         command += ["-device", "intel-iommu"]
-    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+    if args.accel == "kvm":
         command += ["-accel", "kvm", "-cpu", "host"]
     else:
         command += ["-accel", "tcg,thread=multi", "-cpu", "max"]
@@ -268,6 +268,8 @@ def main():
     parser.add_argument("iso", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--ram", type=int, default=4096, metavar="MIB")
     parser.add_argument("--timeout", type=int, default=270, metavar="SECONDS")
+    parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto",
+                        help="Select hardware acceleration or software emulation")
     parser.add_argument("--firmware", choices=("uefi", "bios"), default="uefi")
     entry = parser.add_mutually_exclusive_group()
     entry.add_argument("--mor", dest="entry", action="store_const", const="lazy",
@@ -281,6 +283,11 @@ def main():
     parser.add_argument("--vnc", help="Optional QEMU VNC display, for example 127.0.0.1:17")
     parser.add_argument("--logs", type=Path, default=Path("build/qemu-logs"))
     args = parser.parse_args()
+    kvm_available = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    if args.accel == "auto":
+        args.accel = "kvm" if kvm_available else "tcg"
+    elif args.accel == "kvm" and not kvm_available:
+        parser.error("--accel kvm requires access to /dev/kvm")
     args.entry = args.entry or ("strict" if args.firmware == "uefi" else "vanilla")
     args.mor = args.entry != "vanilla"
     if args.mor and (args.firmware != "uefi" or shutil.which("swtpm") is None):
@@ -288,6 +295,7 @@ def main():
     if args.ovmf_vars is not None and (args.firmware != "uefi" or not args.ovmf_vars.is_file()):
         parser.error("--ovmf-vars requires UEFI and an existing variable store")
     args.iommu = args.iommu or args.mor
+    print(f"QEMU boot test uses {args.accel.upper()} acceleration.", flush=True)
     args.logs.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix=f"{args.firmware}-", dir=args.logs))
     with tempfile.TemporaryDirectory(prefix="gyros-qemu-") as temporary:

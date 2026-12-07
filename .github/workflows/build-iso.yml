@@ -52,10 +52,12 @@ jobs:
           shopt -s nullglob
           images=(build/fedora/build.*/gyros-*.iso)
           test "${#images[@]}" -eq 1
-          python3 tests/qemu-smoke.py "${images[0]}"
-          python3 tests/qemu-smoke.py --mor --logs build/qemu-logs/mor "${images[0]}"
-          python3 tests/qemu-smoke.py --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"
-          python3 tests/qemu-smoke.py --firmware bios "${images[0]}"
+          # Use the same emulated CPU on hosted runners for every boot test.
+          smoke=(python3 tests/qemu-smoke.py --accel tcg --timeout 480)
+          "${smoke[@]}" "${images[0]}"
+          "${smoke[@]}" --mor --logs build/qemu-logs/mor "${images[0]}"
+          "${smoke[@]}" --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"
+          "${smoke[@]}" --firmware bios "${images[0]}"
           printf 'directory=%s\n' "${images[0]%/*}" >> "$GITHUB_OUTPUT"
 
       - name: Upload builder and QEMU logs
