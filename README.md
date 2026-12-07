@@ -113,11 +113,15 @@ python3 tests/qemu-smoke.py --firmware bios path/to/gyros-fedora45-x86_64-BUILDT
 
 The kernel and browser on the USB come from the ISO you wrote. Run `cat /etc/gyros-build` in the live session and compare the image name and build date with the latest release’s `build-info.txt`. Back up any work you want to retain to separate storage, then write the newer verified ISO to the boot USB.
 
-Verify the release checksum signature with the GyrOS release key, whose fingerprint is supplied by the maintainer. Then check the download in the directory with the ISO, manifest, and build metadata.
+Download the GyrOS public release key and compare its fingerprint with the one supplied by the maintainer. Use Sequoia `sq` with RFC 9980 support to verify the ML-DSA-87 + Ed448 signature. Run these commands in the directory with the ISO, manifest, and build metadata.
 
 ```bash
-gpg --verify SHA256SUMS.asc SHA256SUMS
-sha256sum -c SHA256SUMS
+sq inspect gyros-release-signing-pqc.asc
+sq verify --signer-file gyros-release-signing-pqc.asc \
+  --signature-file SHA256SUMS.pqc.asc SHA256SUMS &&
+  sha256sum --check --strict SHA256SUMS
 ```
+
+For v2.0.0, verify `SHA256SUMS.asc` with GnuPG and the original public key from that release.
 
 See [INTERNALS.md](INTERNALS.md) for the live boot and release process.

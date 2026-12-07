@@ -57,6 +57,44 @@ flowchart TB
 
 - GitHub Actions uses hosted `ubuntu-26.04`. Builds run on pushes and pull requests to `main`, `v*` tags, the weekly schedule, and manual runs. The builder uses KVM when available.
 - CI uploads the checksummed ISO and manifest as `gyros-fedora45`. It uploads the serial log as `builder-logs` when available. Run the QEMU boot tests locally.
-- Scheduled runs, pushes of `v*` tags, and default-branch manual runs with `publish` enabled can publish. CI checks and signs `SHA256SUMS` for the ISO, `rpm-manifest.txt`, and `build-info.txt`. The live system records the image name and build date in `/etc/gyros-build`.
-- Set the `RELEASE_SIGNING_KEY` secret to the armored OpenPGP private key. Set the `RELEASE_SIGNING_FINGERPRINT` variable to its fingerprint. Share the public key and fingerprint through a trusted channel.
+- Scheduled runs, pushes of `v*` tags, and default-branch manual runs with `publish` enabled can publish. The release job uses Sequoia `sq` in a Fedora 45 container to sign `SHA256SUMS` for the ISO, `rpm-manifest.txt`, and `build-info.txt`. It publishes the ML-DSA-87 + Ed448 signature and its public certificate. The live system records the image name and build date in `/etc/gyros-build`.
 - Rebase before Fedora reaches end of life. Update the recipe pin and builder image, build a stock ISO, and repeat the boot and policy tests.
+
+### Generate the release signing key
+
+On the desktop PC, use Sequoia `sq` 1.5 or later with ML-DSA-87 + Ed448 support. On Ubuntu, open a Fedora 45 shell with rootless Podman and mount a private directory outside the checkout.
+
+```bash
+key_dir="$HOME/.local/share/gyros/release-signing-pqc"
+install -d -m 700 "$key_dir"
+podman run --rm -it -v "$key_dir:/keys:Z" -w /keys \
+  registry.fedoraproject.org/fedora:45 bash -c \
+  'dnf -y --setopt=install_weak_deps=False install sequoia-sq && exec bash'
+```
+
+Inside that shell, generate a GyrOS primary key and signing subkey. Copy the primary and signing subkey fingerprints from the key details.
+
+```bash
+umask 077
+sq --home /keys/keyring key generate --own-key --name 'GyrOS Post-Quantum Release Signing' \
+  --profile rfc9580 --cipher-suite mldsa87-ed448 --expiration never \
+  --can-sign --cannot-authenticate --cannot-encrypt --without-password
+
+read -r -p 'Primary fingerprint ' primary
+read -r -p 'Signing subkey fingerprint ' subkey
+sq --home /keys/keyring key subkey export --cert "$primary" --key "$subkey" \
+  --output /keys/ci-signing-subkey.asc
+sq --home /keys/keyring cert export --cert "$primary" \
+  --output /keys/gyros-release-signing-pqc.asc
+```
+
+Keep the keyring and revocation certificate on the desktop PC and back them up securely. The local private keys have no passphrases. Delete the temporary signing subkey export after adding it to GitHub.
+
+In **Settings → Secrets and variables → Actions**, add the repository settings below before pushing the workflow.
+
+| Type | Name | Value |
+| --- | --- | --- |
+| Secret | `RELEASE_PQC_SIGNING_KEY` | The full armored contents of `ci-signing-subkey.asc` |
+| Variable | `RELEASE_PQC_SIGNING_FINGERPRINT` | The full 64-character primary fingerprint |
+
+Publish the new public certificate and fingerprint through a trusted channel. Use the old release key to sign the transition announcement if users already trust it. Remove the legacy Actions settings after a hybrid release succeeds, and keep the old public key available for v2.0.0 verification.
