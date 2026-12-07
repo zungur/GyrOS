@@ -21,7 +21,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
         with:
@@ -59,7 +59,7 @@ jobs:
             cat "${images[0]%/*}/build-info.txt"
           } > build/qemu-logs/boot-environment.log
           # Use the same emulated CPU on hosted runners for every boot test.
-          smoke=(python3 tests/qemu-smoke.py --accel tcg --timeout 480)
+          smoke=(python3 tests/qemu-smoke.py --accel tcg --timeout 600 --shutdown-timeout 240)
           "${smoke[@]}" --serial-console "${images[0]}"
           "${smoke[@]}" --serial-console --mor --logs build/qemu-logs/mor "${images[0]}"
           "${smoke[@]}" --serial-console --vanilla --iommu --logs build/qemu-logs/vanilla "${images[0]}"

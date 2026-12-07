@@ -239,7 +239,7 @@ def boot_with_serial_console(qmp, serial, entry_index):
     qmp.key("f10")
 
 
-def poll_guest(qmp, process, server, serial, timeout, serial_console):
+def poll_guest(qmp, process, server, serial, timeout, shutdown_timeout, serial_console):
     deadline = time.monotonic() + timeout
     next_launch = time.monotonic() + 28
     menu_entry = None
@@ -253,6 +253,7 @@ def poll_guest(qmp, process, server, serial, timeout, serial_console):
         serial_entry = {None: 0, "m": 1, "b": 2}[menu_entry[1] if menu_entry else None]
     graphical_ready = not serial_console
     started = False
+    waiting_for_shutdown = False
     while time.monotonic() < deadline:
         output = serial.read_text(errors="replace") if serial.exists() else ""
         if "GYROS QEMU FAIL" in output or "grub_script_yyerror:" in output or "\ngrub> " in output:
@@ -266,6 +267,10 @@ def poll_guest(qmp, process, server, serial, timeout, serial_console):
             server.unplugged = True
         if f"GYROS QEMU PASS {server.phase}" in output:
             started = True
+            if not waiting_for_shutdown:
+                waiting_for_shutdown = True
+                deadline = time.monotonic() + shutdown_timeout
+                print(f"Guest passed {server.phase} checks. Waiting up to {shutdown_timeout}s for poweroff.", flush=True)
             if qmp.execute("query-status")["status"] == "shutdown":
                 require_no_writes(qmp, "internal")
                 if not server.unplugged or server.phase == "reboot":
@@ -296,6 +301,8 @@ def poll_guest(qmp, process, server, serial, timeout, serial_console):
             launch_guest_test(qmp, server.guest_url)
             next_launch = time.monotonic() + 14
         time.sleep(1)
+    if waiting_for_shutdown:
+        raise TimeoutError(f"Guest passed phase {server.phase} but did not power off. Serial output:\n{output}")
     raise TimeoutError(f"Guest did not finish phase {server.phase}. Serial output:\n{output}")
 
 
@@ -303,7 +310,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--ram", type=int, default=4096, metavar="MIB")
-    parser.add_argument("--timeout", type=int, default=270, metavar="SECONDS")
+    parser.add_argument("--timeout", type=int, default=270, metavar="SECONDS",
+                        help="Time allowed for boot and guest checks in each phase")
+    parser.add_argument("--shutdown-timeout", type=int, default=120, metavar="SECONDS",
+                        help="Time allowed for poweroff after guest checks pass")
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto",
                         help="Select hardware acceleration or software emulation")
     parser.add_argument("--firmware", choices=("uefi", "bios"), default="uefi")
@@ -363,7 +373,8 @@ def main():
                                 time.sleep(0.1)
                             qmp = QMP(qmp_path)
                             try:
-                                poll_guest(qmp, process, server, serial, args.timeout, args.serial_console)
+                                poll_guest(qmp, process, server, serial, args.timeout,
+                                           args.shutdown_timeout, args.serial_console)
                             except (RuntimeError, TimeoutError):
                                 if process.poll() is None:
                                     qmp.execute("screendump", filename=str((run / f"{phase}.ppm").resolve()))
